@@ -26,7 +26,7 @@ first-boot test uses to fit the stock slot, and `-i` is `installclean`: keep it 
 between `eng`, `userdebug` and `user`. An explicit `-t` after the device wins over
 `PENGUIN_BUILD_VARIANT`. `lunch aospa_coral-cp2a-eng` also works.
 
-Check the images before flashing:
+Check the images on the build machine before flashing (the build already needs Python there):
 
 ```bash
 product_out=out/target/product/coral
@@ -37,22 +37,17 @@ python3 .repo/local_manifests/tools/verify_coral_boot.py "$product_out" --debug-
 patched `init` is missing. Flash it exactly like the userdebug diagnostic build (see
 `README.md`, "Coral boot diagnostics").
 
-## Read the log
+## Read the log (Windows CMD, only adb needed)
 
-Start the recorder on the PC before the first boot (it never reboots or flashes the phone):
+Nothing here needs Python on the PC. With the phone plugged in, run this in CMD (from the
+platform-tools folder, or with `adb` on PATH) once the phone sits on the logo:
 
-```bash
-python3 .repo/local_manifests/tools/collect_penguin_boot.py
-```
-
-Or by hand, once the phone sits on the logo:
-
-```bash
+```bat
 adb wait-for-device
 adb shell getprop sys.penguinos.held_reboot
 adb shell dmesg > dmesg.txt
 adb logcat -b all -d -v threadtime > logcat.txt
-grep -n 'PENGUIN_BOOT_HOLD' dmesg.txt logcat.txt
+findstr /n PENGUIN_BOOT_HOLD dmesg.txt logcat.txt
 ```
 
 - `sys.penguinos.held_reboot` is set: init skipped a reboot, and the value is the reason, for
@@ -61,11 +56,18 @@ grep -n 'PENGUIN_BOOT_HOLD' dmesg.txt logcat.txt
   of the skipped reboot.
 - The phone still restarts and the property never appears: it is not an init reboot. See below.
 
-If the phone restarts too fast even for that, loop the capture on the PC:
+If the phone restarts too fast even for that, loop the capture. It saves one `dmesg-N.txt` per
+boot attempt and a running `loop.log`. Stop it with Ctrl+C:
 
-```bash
-while true; do adb wait-for-device; adb logcat -b all -v threadtime >> loop.log; done
+```bat
+for /l %i in (1,1,1000) do (adb wait-for-device & adb shell dmesg > dmesg-%i.txt & adb logcat -b all -v threadtime >> loop.log)
 ```
+
+In a `.bat` file write `%%i` instead of `%i`.
+
+`tools/collect_penguin_boot.py` (also `.ps1` and `.sh`) records the same and also pulls
+`/metadata/pixelos-boot-debug` and pstore when the phone shows up in recovery. It needs Python,
+PowerShell or a shell on the PC, so it is optional.
 
 ## What the hold does and does not do
 
@@ -79,8 +81,8 @@ completes the device behaves normally. `adb reboot` ends a hold.
 
 Cannot be stopped, because the kernel or init is already gone: kernel panics, watchdog
 resets, bootloader/AVB failures, first-stage init failures and an init crash (which goes to
-the bootloader). For those, upload what `collect_penguin_boot.py` saved. Pixel 4 pstore
-is encrypted and only readable after a working vendor init, so a panic log may need a
+the bootloader). For those, send the first and the last `dmesg-N.txt` and `loop.log`.
+Pixel 4 pstore is encrypted and only readable after a working vendor init, so a panic log may need a
 known-good ROM to read it.
 
 ## Switches

@@ -301,5 +301,19 @@ class VerifierTest(unittest.TestCase):
         self.assertIn("verify(args.product_out, args.debug_adb, args.boot_hold)", text)
 
 
+class EngBuildGuideTest(unittest.TestCase):
+    def test_windows_log_steps_need_only_cmd_and_adb(self):
+        text = (LOCAL / "CORAL_ENG_BUILD.md").read_text()
+        section = text.split("## Read the log", 1)[1].split("\n## ", 1)[0]
+        blocks = re.findall(r"```bat\n(.*?)```", section, re.S)
+        self.assertEqual(len(blocks), 2)
+        for block in blocks:
+            self.assertNotRegex(block, r"(?i)python|grep|powershell|\.sh\b")
+        self.assertIn("adb shell getprop sys.penguinos.held_reboot", blocks[0])
+        self.assertIn("findstr /n PENGUIN_BOOT_HOLD dmesg.txt logcat.txt", blocks[0])
+        self.assertIn("for /l %i in (1,1,1000) do (", blocks[1])
+        self.assertIn("dmesg-%i.txt", blocks[1])
+
+
 if __name__ == "__main__":
     unittest.main()
