@@ -14,7 +14,7 @@
   <remove-project path="vendor/hecker/floral/faceid" optional="true" />
 
   <project path="device/google/coral" name="its-hecker/penguinos-floral-dt"
-           remote="floral-github" revision="f74ad49c5cb2e2bee1f6c1e66c4d0bdd0e807f11"
+           remote="floral-github" revision="1b7a9985858a62b9e14d0574ea957ca6f984f809"
            upstream="refs/heads/debug/coral-selinux-isolation-20261121" />
   <project path="vendor/google/coral" name="its-hecker/pixelos_proprietary_vendor_google_coral"
            remote="floral-github" revision="0684137113420155d238424f1695a2393ae3143d" upstream="refs/heads/penguinos" />

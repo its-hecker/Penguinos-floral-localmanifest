@@ -50,6 +50,10 @@ System startup still needs a phone test. Recovery ADB can read diagnostic files
 from `/metadata/pixelos-boot-debug` after mounting Metadata if Android init
 reaches the capture service.
 
+If the phone restarts after the Google logo too quickly to read a log, build the private
+`eng` variant instead (`PENGUIN_BUILD_VARIANT=eng`). It keeps init from rebooting on its own
+before boot completes, so adb stays up. See `CORAL_ENG_BUILD.md`.
+
 ### Qualcomm firmware mountpoint make-rule compatibility
 
 The preparation step automatically reconciles duplicate directory creation

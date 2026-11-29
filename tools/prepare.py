@@ -59,6 +59,9 @@ def prepare(device, offline):
         patches.extend([
             # The networking loader needs the BPF compatibility level of Coral's backported kernel.
             (Path("packages/modules/Connectivity"), PATCHES / "connectivity-floral-bpf-kernel-version.patch"),
+            # Engineering builds (ro.penguinos.hold_boot_failure=1) keep a failed boot inspectable
+            # over adb instead of rebooting. Inert on every other build.
+            (Path("system/core"), PATCHES / "penguin-init-boot-failure-hold.patch"),
             (Path("vendor/google/coral"), PATCHES / "coral-radio-vintf-single-owner.patch"),
             (Path("vendor/qcom/opensource/power"), PATCHES / "qcom-power-coral-pixel-hal.patch"),
             (Path("vendor/aospa"), PATCHES / "aospa-stop-on-lunch-error.patch"),

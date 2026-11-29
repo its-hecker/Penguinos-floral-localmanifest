@@ -1,0 +1,90 @@
+diff --git a/init/builtins.cpp b/init/builtins.cpp
+index ca8ae09..d52ef27 100644
+--- a/init/builtins.cpp
++++ b/init/builtins.cpp
+@@ -148,6 +148,11 @@ static constexpr int kTpmClearedStatus = 1;
+ static constexpr std::chrono::nanoseconds kCommandRetryTimeout = 5s;
+ 
+ static Result<void> reboot_into_recovery(const std::vector<std::string>& options) {
++    // Penguin bring-up aid: a private engineering build stays up instead of wiping through
++    // recovery, and writes no bootloader message, so a failed data mount can be inspected.
++    if (HoldBootFailureReboot("reboot,recovery " + android::base::Join(options, ' '))) {
++        return {};
++    }
+     LOG(ERROR) << "Rebooting into recovery";
+     std::string err;
+     if (!IsMicrodroid() && !write_bootloader_message(options, &err)) {
+diff --git a/init/reboot.cpp b/init/reboot.cpp
+index 99ae888..630c4a6 100644
+--- a/init/reboot.cpp
++++ b/init/reboot.cpp
+@@ -40,6 +40,7 @@
+ #include <map>
+ #include <memory>
+ #include <set>
++#include <string_view>
+ #include <thread>
+ #include <vector>
+ 
+@@ -1081,12 +1082,45 @@ void HandleShutdownRequestedMessage(const std::string& command) {
+     StartRebootMonitorThread(cmd, t);
+ }
+ 
++// BEGIN PENGUIN_BOOT_HOLD
++bool HoldBootFailureReboot(const std::string& reason) {
++    if (!GetBoolProperty("ro.debuggable", false) ||
++        !GetBoolProperty("ro.penguinos.hold_boot_failure", false) ||
++        GetBoolProperty("sys.boot_completed", false)) {
++        return false;
++    }
++    LOG(ERROR) << "PENGUIN_BOOT_HOLD: not rebooting for '" << reason
++               << "' (private engineering build, boot not completed); inspect over adb";
++    // Property values are limited to 91 characters and a recovery request can be longer.
++    SetProperty("sys.penguinos.held_reboot", reason.substr(0, 80));
++    return true;
++}
++
++// True for reboots a person asks for (adb, shell, power menu, recovery UI) and for every
++// shutdown. Anything else, such as 'reboot,bpfloader-failed' from a service marked
++// 'reboot_on_failure', is a boot failure.
++static bool IsRequestedReboot(const std::vector<std::string>& cmd_params) {
++    if (cmd_params[0] != "reboot" || cmd_params.size() < 2) return true;
++    constexpr std::string_view kRequested[] = {"",         "bootloader", "recovery",
++                                               "fastboot", "sideload",   "sideload-auto-reboot",
++                                               "shell",    "adb",        "userrequested"};
++    for (std::string_view requested : kRequested) {
++        if (cmd_params[1] == requested) return true;
++    }
++    return false;
++}
++// END PENGUIN_BOOT_HOLD
++
+ void HandlePowerctlMessage(const std::string& command) {
+     unsigned int cmd = 0;
+     std::vector<std::string> cmd_params = Split(command, ",");
+     std::string reboot_target = "";
+     bool command_invalid = false;
+ 
++    if (!IsRequestedReboot(cmd_params) && HoldBootFailureReboot(command)) {
++        return;
++    }
++
+     if (cmd_params[0] == "shutdown") {
+         cmd = ANDROID_RB_POWEROFF;
+         if (cmd_params.size() >= 2) {
+diff --git a/init/reboot.h b/init/reboot.h
+index 1525b23..b87e82c 100644
+--- a/init/reboot.h
++++ b/init/reboot.h
+@@ -32,6 +32,11 @@ int StopServicesAndLogViolations(const std::set<std::string>& services,
+ void HandleShutdownRequestedMessage(const std::string& command);
+ // Parses and handles a setprop sys.powerctl message.
+ void HandlePowerctlMessage(const std::string& command);
++// Bring-up aid for private engineering builds. While ro.debuggable=1 and
++// ro.penguinos.hold_boot_failure=1, and until sys.boot_completed, returns true (after logging
++// why) when an automatic reboot that nobody asked for must be skipped, so the failure stays
++// inspectable over adb instead of looping the device. Always false on production builds.
++bool HoldBootFailureReboot(const std::string& reason);
+ 
+ bool IsShuttingDown();
+ }  // namespace init

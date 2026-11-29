@@ -2,10 +2,23 @@
 # SPDX-License-Identifier: Apache-2.0
 set -eo pipefail
 
-device=${1:-}
-case "$device" in
-    coral|flame) shift ;;
-    *) echo 'Usage: bash .repo/local_manifests/build.sh coral|flame [rom-build options]' >&2; exit 2 ;;
+usage='Usage: [PENGUIN_BUILD_VARIANT=eng|userdebug|user] bash .repo/local_manifests/build.sh [coral|flame] [rom-build options]'
+# The device is optional and defaults to coral, like the other Coral manifests.
+case "${1:-}" in
+    coral|flame) device=$1; shift ;;
+    ''|-*) device=coral ;;
+    *) echo "$usage" >&2; exit 2 ;;
+esac
+
+# PENGUIN_BUILD_VARIANT=eng|userdebug|user picks the lunch variant, as VOLTAGE_BUILD_VARIANT does on
+# the other ROMs. An explicit -t/--build-type on the command line still wins. eng gives root adb
+# without authorization and keeps a failed boot up for adb instead of rebooting (see
+# CORAL_ENG_BUILD.md). Never publish an eng build.
+variant_args=()
+case "${PENGUIN_BUILD_VARIANT:-}" in
+    '') ;;
+    eng|userdebug|user) variant_args=(-t "$PENGUIN_BUILD_VARIANT") ;;
+    *) echo "PENGUIN_BUILD_VARIANT must be eng, userdebug or user. $usage" >&2; exit 2 ;;
 esac
 
 if [[ -n "${PENGUIN_CORAL_ADB_PUBKEY:-}" ]]; then
@@ -26,6 +39,14 @@ try:
 except (IndexError, OSError, ValueError):
     sys.exit("PENGUIN_CORAL_ADB_PUBKEY must point to the host's Android adbkey.pub.")
 PY
+fi
+
+# PENGUIN_BUILD_DRY_RUN=1 prints the rom-build.sh command this script would run and stops.
+if [[ "${PENGUIN_BUILD_DRY_RUN:-}" == 1 ]]; then
+    printf 'bash ./rom-build.sh'
+    printf ' %q' "$device" "${variant_args[@]}" "$@"
+    printf '\n'
+    exit 0
 fi
 
 if [[ ! -f "device/google/coral/aospa_$device.mk" || ! -f rom-build.sh ]]; then
@@ -74,4 +95,4 @@ if [[ "$device" == "coral" ]]; then
     python3 "$setup_dir/tools/kernel_uapi.py"
 fi
 
-exec bash ./rom-build.sh "$device" "$@"
+exec bash ./rom-build.sh "$device" "${variant_args[@]}" "$@"

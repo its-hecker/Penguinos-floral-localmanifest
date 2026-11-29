@@ -91,7 +91,31 @@ def verify_boot_images(target):
             check(vbmeta.read(4) == b"AVB0", f"Invalid {image} image")
 
 
-def verify(product_out, debug_adb):
+def verify_boot_hold(target, product_props):
+    """Check the private engineering boot-failure hold (PENGUIN_HOLD_BOOT_FAILURE)."""
+    system_props = properties(target / "SYSTEM/build.prop")
+    # Partitioned build props only carry ro.system.build.type; older trees also set ro.build.type.
+    build_type = system_props.get("ro.system.build.type") or system_props.get("ro.build.type")
+    check(build_type in ("eng", "userdebug"),
+          f"The boot-failure hold needs an eng or userdebug build, this one is {build_type!r}")
+    check(product_props.get("ro.penguinos.hold_boot_failure") == "1",
+          "Missing ro.penguinos.hold_boot_failure=1 in the product properties")
+    check(product_props.get("ro.logd.size") == "4M", "Missing the 4M logd buffer")
+    hold = target / "SYSTEM/etc/init/penguin-boot-failure-hold.rc"
+    check(hold.is_file(), "Missing boot-failure hold init script")
+    hold_rc = hold.read_text(encoding="utf-8")
+    check("on early-init && property:ro.debuggable=1 && "
+          "property:ro.penguinos.hold_boot_failure=1" in hold_rc and
+          "PENGUIN_BOOT_STAGE: boot-failure hold armed" in hold_rc and
+          "setprop init.svc_debug.no_fatal.lmkd true" in hold_rc,
+          "Boot-failure hold init script is incomplete")
+    init = target / "SYSTEM/bin/init"
+    check(init.is_file() and b"PENGUIN_BOOT_HOLD" in init.read_bytes(),
+          "init was built without the boot-failure hold patch (system/core)")
+    return build_type
+
+
+def verify(product_out, debug_adb, boot_hold=False):
     target_files = product_out / "obj/PACKAGING/target_files_intermediates/aospa_coral-target_files"
     with ExitStack() as stack:
         # otapackage consumes the directory. target-files-package also creates a zip.
@@ -149,6 +173,10 @@ def verify(product_out, debug_adb):
                   "on post-fs && property:ro.vendor.penguinos.coral_early_adb=true" in usb_rc,
                   "Coral USB ADB startup is not the fixed diagnostic version")
 
+        if boot_hold:
+            held_build_type = verify_boot_hold(target, product_props)
+            print(f"Boot-failure hold is armed in this {held_build_type} build")
+
         fstab = (target / "BOOT/RAMDISK/first_stage_ramdisk/fstab.sm8150").read_text(encoding="utf-8")
         mounts = {fields[1] for line in fstab.splitlines() if (fields := line.split()) and
                   not fields[0].startswith("#") and len(fields) >= 5 and
@@ -193,9 +221,11 @@ if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("product_out", type=Path)
     parser.add_argument("--debug-adb", action="store_true", help="Require private USB ADB settings")
+    parser.add_argument("--boot-hold", action="store_true",
+                        help="Require the private eng boot-failure hold (no automatic reboot)")
     args = parser.parse_args()
     try:
-        verify(args.product_out, args.debug_adb)
+        verify(args.product_out, args.debug_adb, args.boot_hold)
     except (BadZipFile, KeyError, OSError, ValueError) as error:
         sys.exit(f"Coral boot files: {error}")
     print(f"Checked Coral boot images and full A/B OTA in {args.product_out}")
