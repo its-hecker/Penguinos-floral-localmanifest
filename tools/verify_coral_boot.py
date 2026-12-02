@@ -112,6 +112,8 @@ def verify_boot_hold(target, product_props):
     init = target / "SYSTEM/bin/init"
     check(init.is_file() and b"PENGUIN_BOOT_HOLD" in init.read_bytes(),
           "init was built without the boot-failure hold patch (system/core)")
+    check(b"giving up waiting for property" in init.read_bytes(),
+          "init was built without the boot-stall breaker patch (system/core)")
     return build_type
 
 

@@ -62,6 +62,9 @@ def prepare(device, offline):
             # Engineering builds (ro.penguinos.hold_boot_failure=1) keep a failed boot inspectable
             # over adb instead of rebooting. Inert on every other build.
             (Path("system/core"), PATCHES / "penguin-init-boot-failure-hold.patch"),
+            # Same builds: init gives up on a wait_for_prop or exec'd service that blocks for
+            # 90s, so one missing HAL cannot keep post-fs-data (and with it adbd) from starting.
+            (Path("system/core"), PATCHES / "penguin-init-stall-breaker.patch"),
             (Path("vendor/google/coral"), PATCHES / "coral-radio-vintf-single-owner.patch"),
             (Path("vendor/qcom/opensource/power"), PATCHES / "qcom-power-coral-pixel-hal.patch"),
             (Path("vendor/aospa"), PATCHES / "aospa-stop-on-lunch-error.patch"),

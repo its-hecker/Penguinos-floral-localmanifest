@@ -1,0 +1,71 @@
+diff --git a/init/init.cpp b/init/init.cpp
+index 6d85b4f..ed33fd0 100644
+--- a/init/init.cpp
++++ b/init/init.cpp
+@@ -249,6 +249,15 @@ static class PropWaiterState {
+         return static_cast<bool>(waiting_for_prop_);
+     }
+ 
++    // PENGUIN_BOOT_HOLD: stop waiting for a property that did not arrive within |limit|.
++    void AbandonWaitLongerThan(std::chrono::milliseconds limit) {
++        auto lock = std::lock_guard{lock_};
++        if (!waiting_for_prop_ || waiting_for_prop_->duration() < limit) return;
++        LOG(ERROR) << "PENGUIN_BOOT_HOLD: giving up waiting for property '" << wait_prop_name_
++                   << "=" << wait_prop_value_ << "' after " << *waiting_for_prop_;
++        ResetWaitForPropLocked();
++    }
++
+   private:
+     void ResetWaitForPropLocked() EXCLUSIVE_LOCKS_REQUIRED(lock_) {
+         wait_prop_name_.clear();
+@@ -450,6 +459,34 @@ static std::optional<boot_clock::time_point> HandleProcessActions() {
+     return next_process_action_time;
+ }
+ 
++// BEGIN PENGUIN_BOOT_HOLD
++// A private engineering build (ro.debuggable=1 and ro.penguinos.hold_boot_failure=1) exists to
++// show why a boot fails, and adbd cannot start before init reaches the end of post-fs-data. One
++// wait_for_prop or exec'd service that never finishes (a missing Keymaster HAL, a stuck vold or
++// keystore) would hide the failure behind a boot logo. Until sys.boot_completed, give up on a
++// step that has blocked the action queue this long, name it in the kernel log, and carry on.
++static constexpr std::chrono::milliseconds kPenguinBootStallLimit = 90s;
++
++static bool PenguinBootStallBreakerEnabled() {
++    return GetBoolProperty("ro.debuggable", false) &&
++           GetBoolProperty("ro.penguinos.hold_boot_failure", false) &&
++           !GetBoolProperty("sys.boot_completed", false);
++}
++
++static void PenguinBreakBootStall() {
++    prop_waiter_state.AbandonWaitLongerThan(kPenguinBootStallLimit);
++    for (const auto& s : ServiceList::GetInstance()) {
++        if (!(s->flags() & SVC_EXEC) || !(s->flags() & SVC_RUNNING)) continue;
++        auto running = boot_clock::now() - s->time_started();
++        if (running < kPenguinBootStallLimit) continue;
++        LOG(ERROR) << "PENGUIN_BOOT_HOLD: stopping exec service '" << s->name() << "' (pid "
++                   << s->pid() << ") that blocked init for "
++                   << std::chrono::duration_cast<std::chrono::seconds>(running).count() << "s";
++        s->Stop();
++    }
++}
++// END PENGUIN_BOOT_HOLD
++
+ static Result<void> DoControlStart(Service* service) {
+     return service->Start();
+ }
+@@ -1398,6 +1435,15 @@ int SecondStageMain(int argc, char** argv) {
+             HandlePowerctlMessage(*shutdown_command);
+         }
+ 
++        // BEGIN PENGUIN_BOOT_HOLD
++        if ((prop_waiter_state.MightBeWaiting() || Service::is_exec_service_running()) &&
++            PenguinBootStallBreakerEnabled()) {
++            PenguinBreakBootStall();
++            // Nothing else wakes init while it waits, so look again soon.
++            next_action_time = std::min(next_action_time, boot_clock::now() + 5s);
++        }
++        // END PENGUIN_BOOT_HOLD
++
+         if (!(prop_waiter_state.MightBeWaiting() || Service::is_exec_service_running())) {
+             am.ExecuteOneCommand();
+             // If there's more work to do, wake up again immediately.

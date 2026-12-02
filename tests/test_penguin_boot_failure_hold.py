@@ -25,6 +25,10 @@ LOCAL = Path(".repo/local_manifests")
 BUILD = LOCAL / "build.sh"
 PREPARE = LOCAL / "tools/prepare.py"
 PATCH = LOCAL / "patches/penguin-init-boot-failure-hold.patch"
+STALL_PATCH = LOCAL / "patches/penguin-init-stall-breaker.patch"
+STRONGBOX = DEVICE / "keymaster/wait_for_strongbox.cpp"
+CAPTURE_SH = DEVICE / "boot_diagnostics/boot_capture.sh"
+CAPTURE_RC = DEVICE / "boot_diagnostics/boot_capture.rc"
 HOLD_PROP = "ro.penguinos.hold_boot_failure"
 RC_TARGET = "system/etc/init/penguin-boot-failure-hold.rc"
 
@@ -184,6 +188,128 @@ class InitPatchTest(unittest.TestCase):
             subprocess.run([*git, "--check", str(PATCH.resolve())], check=True)
 
 
+class InitStallBreakerPatchTest(unittest.TestCase):
+    """A step that blocks init must not hide the failure by keeping adbd from starting."""
+
+    def setUp(self):
+        self.patch = STALL_PATCH.read_text()
+
+    def test_patch_touches_only_init_cpp(self):
+        self.assertEqual(re.findall(r"(?m)^diff --git a/(\S+) b/", self.patch), ["init/init.cpp"])
+
+    def test_it_is_independent_of_the_reboot_hold_patch(self):
+        # patch_needed() treats a whole patch as applied or not, so the two must not overlap:
+        # a tree that already carries the reboot hold still has to accept this one.
+        self.assertTrue(set(re.findall(r"(?m)^diff --git a/(\S+) b/", self.patch))
+                        .isdisjoint(re.findall(r"(?m)^diff --git a/(\S+) b/", PATCH.read_text())))
+
+    def test_only_a_debuggable_hold_build_before_boot_completed(self):
+        guard = re.search(r"\+static bool PenguinBootStallBreakerEnabled\(\) \{\n(.*?)\n\+\}",
+                          self.patch, re.S).group(1)
+        self.assertIn('GetBoolProperty("ro.debuggable", false)', guard)
+        self.assertIn('GetBoolProperty("ro.penguinos.hold_boot_failure", false)', guard)
+        self.assertIn('!GetBoolProperty("sys.boot_completed", false)', guard)
+        self.assertEqual(guard.count("&&"), 2)
+
+    def test_the_main_loop_only_acts_while_init_is_blocked(self):
+        self.assertIn("+        if ((prop_waiter_state.MightBeWaiting() || "
+                      "Service::is_exec_service_running()) &&\n"
+                      "+            PenguinBootStallBreakerEnabled()) {", self.patch)
+        # Init sleeps while it waits, so the loop must wake itself to look again.
+        self.assertIn("next_action_time = std::min(next_action_time, boot_clock::now() + 5s);",
+                      self.patch)
+
+    def test_both_kinds_of_blocking_step_are_released_and_named(self):
+        self.assertIn("AbandonWaitLongerThan", self.patch)
+        self.assertIn("giving up waiting for property", self.patch)
+        self.assertIn("stopping exec service", self.patch)
+        self.assertIn("(s->flags() & SVC_EXEC)", self.patch)
+        self.assertIn("s->Stop();", self.patch)
+        self.assertEqual(self.patch.count('LOG(ERROR) << "PENGUIN_BOOT_HOLD: '), 2)
+
+    def test_limit_leaves_room_for_slow_but_healthy_steps(self):
+        limit = int(re.search(r"kPenguinBootStallLimit = (\d+)s;", self.patch).group(1))
+        self.assertGreaterEqual(limit, 60)
+
+    def test_prepare_applies_it_after_the_reboot_hold(self):
+        text = PREPARE.read_text()
+        hold = text.index('"penguin-init-boot-failure-hold.patch"')
+        stall = text.index('"penguin-init-stall-breaker.patch"')
+        self.assertLess(hold, stall)
+        self.assertRegex(text, r'\(Path\("system/core"\), PATCHES / '
+                               r'"penguin-init-stall-breaker\.patch"\)')
+
+    def test_patch_applies_to_the_synced_system_core(self):
+        core = Path("system/core")
+        if not (core / "init/init.cpp").is_file():
+            self.skipTest("Needs synced system/core")
+        git = ["git", "-C", str(core), "apply"]
+        already = subprocess.run([*git, "--reverse", "--check", str(STALL_PATCH.resolve())],
+                                 capture_output=True).returncode == 0
+        if not already:
+            subprocess.run([*git, "--check", str(STALL_PATCH.resolve())], check=True)
+
+
+class StrongBoxWaitTest(unittest.TestCase):
+    def setUp(self):
+        if not STRONGBOX.is_file():
+            self.skipTest(f"Needs synced device tree: {STRONGBOX}")
+        self.text = STRONGBOX.read_text()
+
+    def test_only_debuggable_hold_builds_stop_waiting(self):
+        guard = re.search(r"static bool boundedWait\(\) \{(.*?)\n\}", self.text, re.S).group(1)
+        self.assertIn('"ro.debuggable"', guard)
+        self.assertIn('"ro.penguinos.hold_boot_failure"', guard)
+        self.assertIn("&&", guard)
+
+    def test_the_wait_is_bounded_and_says_what_is_missing(self):
+        self.assertIn("if (bounded && std::chrono::steady_clock::now() - start > "
+                      "std::chrono::seconds(60))", self.text)
+        self.assertIn("PENGUIN_BOOT_HOLD", self.text)
+        self.assertIn("StrongBox Keymaster", self.text)
+        self.assertIn("TEE Keymaster", self.text)
+
+    def test_other_builds_keep_waiting_forever(self):
+        loop = self.text.split("int main()", 1)[1]
+        self.assertIn("/* Forever */", loop)
+        self.assertEqual(loop.count("return 0;"), 2)
+        self.assertIn("if (foundTee && foundStrongBox) {", loop)
+
+
+class BootCaptureEvidenceTest(unittest.TestCase):
+    def setUp(self):
+        if not CAPTURE_SH.is_file():
+            self.skipTest(f"Needs synced device tree: {CAPTURE_SH}")
+        self.script = CAPTURE_SH.read_text()
+
+    def test_script_is_valid_posix_sh(self):
+        subprocess.run(["sh", "-n", str(CAPTURE_SH)], check=True)
+
+    def test_usb_and_init_state_files_are_kept_and_cleared_like_the_others(self):
+        for name in ("usb.txt", "initstate.txt"):
+            self.assertGreaterEqual(self.script.count(name), 3, name)
+        self.assertIn("capture_usb\n    capture_initstate", self.script)
+
+    def test_usb_evidence_covers_the_whole_adb_path(self):
+        for needle in ("/sys/class/udc", "/config/usb_gadget/g1/UDC", "/dev/usb-ffs/adb",
+                       "/sys/class/typec/port0/data_role", "com.android.adbd"):
+            self.assertIn(needle, self.script)
+
+    def test_held_builds_are_watched_for_30_minutes_others_for_five(self):
+        self.assertIn("max_samples=84", self.script)
+        self.assertIn('[ "$(getprop ro.penguinos.hold_boot_failure)" = "1" ] && max_samples=384',
+                      self.script)
+        # 30 samples a second apart, then one every five seconds.
+        self.assertEqual(30 + (84 - 30) * 5, 300)
+        self.assertEqual(30 + (384 - 30) * 5, 1800)
+
+    def test_stage_markers_cover_the_adbd_gates(self):
+        rc = CAPTURE_RC.read_text()
+        for marker in ("late-fs", "post-fs-data", "apexd activated", "keystore module hash sent",
+                       "zygote-start", "adbd running"):
+            self.assertIn(f"PENGUIN_BOOT_STAGE: {marker}", rc)
+
+
 class BuildEntryPointTest(unittest.TestCase):
     def dry_run(self, *arguments, variant=None):
         env = os.environ.copy()
@@ -243,7 +369,7 @@ class VerifierTest(unittest.TestCase):
         if not HOLD_RC.is_file():
             self.skipTest(f"Needs synced device tree: {HOLD_RC}")
 
-    def target(self, build_type="eng", build_prop=None, init=b"\x7fELF PENGUIN_BOOT_HOLD: not",
+    def target(self, build_type="eng", build_prop=None, init=b"\x7fELF PENGUIN_BOOT_HOLD: not giving up waiting for property",
                rc=None):
         directory = tempfile.TemporaryDirectory()
         self.addCleanup(directory.cleanup)
@@ -287,6 +413,11 @@ class VerifierTest(unittest.TestCase):
             verify_coral_boot.verify_boot_hold(
                 self.target(init=b"\x7fELF Rebooting into recovery"), self.PRODUCT)
 
+    def test_init_without_the_stall_breaker_fails(self):
+        with self.assertRaisesRegex(ValueError, "without the boot-stall breaker patch"):
+            verify_coral_boot.verify_boot_hold(
+                self.target(init=b"\x7fELF PENGUIN_BOOT_HOLD: not"), self.PRODUCT)
+
     def test_incomplete_or_missing_rc_fails(self):
         with self.assertRaisesRegex(ValueError, "script is incomplete"):
             verify_coral_boot.verify_boot_hold(self.target(rc="on early-init\n"), self.PRODUCT)
@@ -313,6 +444,15 @@ class EngBuildGuideTest(unittest.TestCase):
         self.assertIn("findstr /n PENGUIN_BOOT_HOLD dmesg.txt logcat.txt", blocks[0])
         self.assertIn("for /l %i in (1,1,1000) do (", blocks[1])
         self.assertIn("dmesg-%i.txt", blocks[1])
+
+
+    def test_no_adb_section_explains_the_gate_and_the_recovery_route(self):
+        text = (LOCAL / "CORAL_ENG_BUILD.md").read_text()
+        section = text.split("## If adb never appears", 1)[1].split("\n## ", 1)[0]
+        for needle in ("com.android.adbd", "wait_for_strongbox", "pixelos-boot-debug",
+                       "adb pull /metadata/pixelos-boot-debug", "PENGUIN_BOOT_STAGE",
+                       "initstate.txt", "usb.txt"):
+            self.assertIn(needle, section)
 
 
 if __name__ == "__main__":
